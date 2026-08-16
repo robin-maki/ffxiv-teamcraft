@@ -4,11 +4,15 @@ import log from 'electron-log';
 import { app } from 'electron';
 import { Store } from '../store';
 
+type WineSource = 'steam' | 'xlcore' | 'xivonmac' | 'crossover-kr' | null;
+
 /**
  * Resolves the Wine prefix and binary paths needed to run deucalion-bridge
- * on Linux. Supports two launchers:
+ * on Linux and macOS. Supports three launchers:
  *   - Steam (Proton / Proton-GE / custom compat tools)
  *   - XIVLauncher Core (~/.xlcore)
+ *   - XIV on Mac (fixed install location, macOS only)
+ *   - CrossOver FFXIV KR (fixed bottle/app locations, macOS only)
  *
  * The primary API is resolveWinePaths(), which detects the active launcher
  * once and returns both paths from that same source. This ensures the prefix
@@ -22,13 +26,26 @@ export class WineResolver {
 
   /**
    * Detects which launcher manages the FFXIV Wine environment.
+   * On macOS, XIV on Mac is identified by its wine prefix in Application Support.
    * Steam is identified by an initialized Proton prefix for FFXIV (appid 39210),
    * which only exists after the game has been launched through Steam at least once.
    * XIVLauncher is identified by the presence of ~/.xlcore.
-   * Returns null if neither is found.
+   * Returns null if none is found.
    */
-  detectAutoSource(): 'steam' | 'xlcore' | null {
+  detectAutoSource(): WineSource {
     const home = app.getPath('home');
+    if (process.platform === 'darwin') {
+      // The Korean CrossOver bottle is selected when the region is KR. If the
+      // region has not been selected yet, keep the existing XIV on Mac
+      // autodetection precedence so installing a second launcher does not
+      // change an existing setup unexpectedly. CrossOver remains a fallback
+      // when no XIV on Mac prefix exists.
+      const crossOverAvailable = this.hasCrossOverKrInstallation(home);
+      const region = this.store.get<string>('region', 'Global');
+      if (region === 'KR' && crossOverAvailable) return 'crossover-kr';
+      if (existsSync(this.xivOnMacPrefix(home))) return 'xivonmac';
+      return crossOverAvailable ? 'crossover-kr' : null;
+    }
     const steamPrefix = join(home, '.local', 'share', 'Steam', 'steamapps', 'compatdata', '39210', 'pfx');
     if (existsSync(steamPrefix)) return 'steam';
     if (existsSync(join(home, '.xlcore'))) return 'xlcore';
@@ -60,7 +77,7 @@ export class WineResolver {
   // Source-specific prefix/binary detectors
   // ---------------------------------------------------------------------------
 
-  private detectPrefix(source: 'steam' | 'xlcore' | null, home: string): string | null {
+  private detectPrefix(source: WineSource, home: string): string | null {
     if (source === 'steam') {
       const p = join(home, '.local', 'share', 'Steam', 'steamapps', 'compatdata', '39210', 'pfx');
       if (existsSync(p)) return p;
@@ -69,10 +86,18 @@ export class WineResolver {
       const p = join(home, '.xlcore', 'wineprefix');
       if (existsSync(p)) return p;
     }
+    if (source === 'xivonmac') {
+      const p = this.xivOnMacPrefix(home);
+      if (existsSync(p)) return p;
+    }
+    if (source === 'crossover-kr') {
+      const p = this.crossOverKrPrefix(home);
+      if (existsSync(p)) return p;
+    }
     return null;
   }
 
-  private detectBin(source: 'steam' | 'xlcore' | null, home: string): string | null {
+  private detectBin(source: WineSource, home: string): string | null {
     if (source === 'steam') {
       const steamRoot = join(home, '.local', 'share', 'Steam');
       return this.findSteamProtonWineBin(steamRoot);
@@ -80,7 +105,56 @@ export class WineResolver {
     if (source === 'xlcore') {
       return this.findXlcoreWineBin(home);
     }
+    if (source === 'xivonmac') {
+      const bin = '/Applications/XIV on Mac.app/Contents/Resources/wine/bin/wine';
+      if (existsSync(bin)) {
+        log.info(`[bridge] Auto-detected Wine from XIV on Mac: ${bin}`);
+        return bin;
+      }
+    }
+    if (source === 'crossover-kr') {
+      const bin = this.crossOverKrWineBin();
+      if (existsSync(bin)) {
+        log.info(`[bridge] Auto-detected Wine from CrossOver FFXIV KR: ${bin}`);
+        return bin;
+      }
+    }
     return null;
+  }
+
+  /**
+   * XIV on Mac installs to fixed locations: the app bundle in /Applications
+   * and the wine prefix under ~/Library/Application Support.
+   */
+  private xivOnMacPrefix(home: string): string {
+    return join(home, 'Library', 'Application Support', 'XIV on Mac', 'wineprefix');
+  }
+
+  /**
+   * CrossOver's `wine` wrapper chooses the bottle from CX_BOTTLE. WINEPREFIX
+   * alone is not sufficient because the wrapper otherwise defaults to the
+   * bottle named `default`.
+   */
+  private crossOverKrPrefix(home: string): string {
+    return join(home, 'Library', 'Application Support', 'CrossOver', 'Bottles', 'FFXIV KR');
+  }
+
+  private crossOverKrWineBin(): string {
+    return '/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine';
+  }
+
+  private hasCrossOverKrInstallation(home: string): boolean {
+    return existsSync(this.crossOverKrPrefix(home)) && existsSync(this.crossOverKrWineBin());
+  }
+
+  /**
+   * Returns whether the resolved paths belong to the known CrossOver Korean
+   * launcher. This also covers a user-selected override for either path.
+   */
+  isCrossOverKr(prefix: string | null, bin: string | null): boolean {
+    if (process.platform !== 'darwin') return false;
+    const home = app.getPath('home');
+    return prefix === this.crossOverKrPrefix(home) || bin === this.crossOverKrWineBin();
   }
 
   // ---------------------------------------------------------------------------

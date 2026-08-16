@@ -104,8 +104,38 @@ export class PacketCapture {
   }
 
   /**
+   * A Wine `wineserver` is shared per-prefix, but synchronization must match
+   * between every `wine` process and the already-running game. XIV on Mac and
+   * CrossOver use different launch environments, so keep the bridge aligned
+   * with the launcher selected by the resolved paths.
+   */
+  private getMacWineSyncEnv(winePrefix: string, wineBin: string): Record<string, string> {
+    if (process.platform !== 'darwin') {
+      return {};
+    }
+    if (this.wineResolver.isCrossOverKr(winePrefix, wineBin)) {
+      // CrossOver's wrapper defaults CX_BOTTLE to `default` even when
+      // WINEPREFIX is set. The Korean launcher uses the FFXIV KR bottle and
+      // DXMT; WINEESYNC/WINEFSYNC must not be copied from XIV on Mac here.
+      return {
+        CX_BOTTLE: 'FFXIV KR',
+        WINEMSYNC: '1',
+        CX_GRAPHICS_BACKEND: 'dxmt',
+        DXMT_ENABLE_NVEXT: '1',
+        WINEDEBUG: '-all'
+      };
+    }
+    return {
+      WINEESYNC: '1',
+      WINEMSYNC: '1',
+      WINEFSYNC: '0',
+      WINEDEBUG: '-all'
+    };
+  }
+
+  /**
    * Starts the deucalion bridge. Resolves Wine paths from user overrides first,
-   * then falls back to autodetection (XIVLauncher or Steam Proton).
+   * then falls back to autodetection (XIVLauncher, Steam Proton or XIV on Mac).
    * Throws if the paths cannot be resolved or if spawning fails.
    */
   private startBridge(region: Region): void {
@@ -527,7 +557,7 @@ export class PacketCapture {
     log.info(`[bridge] spawning: ${extraEnvStr ? `${extraEnvStr} ` : ''}${wineBin} ${bridgeExe} --dll-path ${dllWinPath} --port ${port}`);
 
     this.bridgeProcess = spawn(wineBin, [bridgeExe, '--dll-path', dllWinPath, '--port', String(port)], {
-      env: { ...process.env, WINEPREFIX: winePrefix, ...extraEnv }
+      env: { ...process.env, WINEPREFIX: winePrefix, ...this.getMacWineSyncEnv(winePrefix, wineBin), ...extraEnv }
     });
 
     let stderrBuffer = '';
