@@ -1,5 +1,5 @@
 {
-  "name": "ffxiv-teamcraft",
+  "name": "ffxiv-teamcraft-macos-kr",
   "description": "Collaborative crafting made easy",
   "homepage": "https://ffxivteamcraft.com",
   "author": "FFXIV Teamcraft",
@@ -7,8 +7,8 @@
   "license": "MIT",
   "main": "dist/apps/electron/main.js",
   "build": {
-    "appId": "ffxiv-teamcraft",
-    "productName": "FFXIV Teamcraft",
+    "appId": "land.jiyu.ffxiv-teamcraft-macos-kr",
+    "productName": "FFXIV Teamcraft macOS KR",
     "afterPack": "./tools/build/sign-macos-adhoc.js",
     "directories": {
       "output": "release"

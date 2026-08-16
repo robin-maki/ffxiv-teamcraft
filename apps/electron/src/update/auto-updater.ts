@@ -14,6 +14,7 @@ export class AutoUpdater {
 
   connectListeners(): void {
     const isLinux = process.platform === 'linux';
+    const isMac = process.platform === 'darwin';
     const updater: any = isLinux ? linuxUpdater : squirrelUpdater;
 
     if (isLinux) {
@@ -21,7 +22,7 @@ export class AutoUpdater {
       linuxUpdater.autoInstallOnAppQuit = false;
     }
 
-    if (!isLinux && app.isPackaged) {
+    if (!isLinux && !isMac && app.isPackaged) {
       squirrelUpdater.setFeedURL({ url: 'https://update.ffxivteamcraft.com' });
     }
 
@@ -87,6 +88,14 @@ export class AutoUpdater {
     });
 
     ipcMain.on('update:check', () => {
+      // This independently maintained macOS build must not replace itself with
+      // an official artifact that does not contain its platform integration.
+      if (isMac) {
+        if (this.win) {
+          this.win.webContents.send('update-not-available');
+        }
+        return;
+      }
       if (autoUpdaterRunning || !app.isPackaged) {
         return;
       }

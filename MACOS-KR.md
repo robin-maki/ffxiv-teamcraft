@@ -2,6 +2,10 @@
 
 This checkout follows Teamcraft PR #3236 on top of the upstream `staging`
 branch and adds autodetection for the local CrossOver Korean FFXIV setup.
+It uses its own package name, macOS application ID, and product name, so its
+settings do not collide with an official Teamcraft installation. The official
+update feed is disabled on macOS; update this project by rebasing from
+`upstream/staging` and building a new DMG.
 
 ## Local assumptions
 
