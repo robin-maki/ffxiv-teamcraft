@@ -1,24 +1,29 @@
-# Teamcraft macOS / CrossOver KR fork
+# Teamcraft macOS KR fork
 
 This checkout follows Teamcraft PR #3236 on top of the upstream `staging`
-branch and adds autodetection for the local CrossOver Korean FFXIV setup.
+branch and adds macOS packet capture support for the Korean FFXIV client.
 It uses its own package name, macOS application ID, and product name, so its
 settings do not collide with an official Teamcraft installation. The official
 update feed is disabled on macOS; update this project by rebasing from
 `upstream/staging` and building a new DMG.
 
-## Local assumptions
+## Wine session discovery
 
-- CrossOver Wine wrapper: `/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine`
-- Bottle: `~/Library/Application Support/CrossOver/Bottles/FFXIV KR`
-- Korean game config: `~/Documents/My Games/FINAL FANTASY XIV - KOREA`
-- Teamcraft region: `KR`
-- CrossOver bridge environment: `CX_BOTTLE=FFXIV KR WINEMSYNC=1 CX_GRAPHICS_BACKEND=dxmt DXMT_ENABLE_NVEXT=1`
+When packet capture starts on macOS, Teamcraft first matches the running
+`ffxiv_dx11.exe` process with the `wineserver` that owns its `WINEPREFIX`.
+The Deucalion bridge is then launched with that same prefix and the Wine binary
+beside the matched wineserver. This avoids binding capture to a particular
+launcher or bottle name and supports multiple installed Wine distributions.
 
-The config path may be a symlink into the bottle. If that link is absent, the
-DAT watcher scans the bottle's Windows users' Documents folders. Existing XIV
-on Mac autodetection remains available and is preferred when the region is not
-`KR`.
+If no running session can be matched, installed-launcher detection is used as a
+fallback. The current Korean launcher layout is:
+
+- Prefix: `~/Library/Application Support/XIV KR Launcher/wineprefix`
+- Wine: `~/Library/Application Support/XIV KR Launcher/runtime/current/wine/bin/wine`
+
+Steam, XIVLauncher Core, XIV on Mac, and the legacy CrossOver Korean bottle
+remain available as compatibility fallbacks. Explicit Wine path overrides in
+Teamcraft settings take priority over all automatic detection.
 
 ## Build and run
 

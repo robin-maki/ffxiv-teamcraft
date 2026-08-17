@@ -1,17 +1,22 @@
 import { join } from 'path';
 import { existsSync, readdirSync, readFileSync } from 'fs';
+import { execFileSync } from 'child_process';
 import log from 'electron-log';
 import { app } from 'electron';
 import { Store } from '../store';
 
-type WineSource = 'steam' | 'xlcore' | 'xivonmac' | 'crossover-kr' | null;
+type WineSource = 'steam' | 'xlcore' | 'xivonmac' | 'xiv-kr-launcher' | 'crossover-kr' | null;
+
+type WinePaths = { prefix: string | null; bin: string | null };
 
 /**
  * Resolves the Wine prefix and binary paths needed to run deucalion-bridge
- * on Linux and macOS. Supports three launchers:
+ * on Linux and macOS. A running macOS Wine session is preferred, followed by
+ * installed-launcher fallbacks:
  *   - Steam (Proton / Proton-GE / custom compat tools)
  *   - XIVLauncher Core (~/.xlcore)
  *   - XIV on Mac (fixed install location, macOS only)
+ *   - XIV KR Launcher (managed runtime, macOS only)
  *   - CrossOver FFXIV KR (fixed bottle/app locations, macOS only)
  *
  * The primary API is resolveWinePaths(), which detects the active launcher
@@ -35,15 +40,16 @@ export class WineResolver {
   detectAutoSource(): WineSource {
     const home = app.getPath('home');
     if (process.platform === 'darwin') {
-      // The Korean CrossOver bottle is selected when the region is KR. If the
-      // region has not been selected yet, keep the existing XIV on Mac
-      // autodetection precedence so installing a second launcher does not
-      // change an existing setup unexpectedly. CrossOver remains a fallback
-      // when no XIV on Mac prefix exists.
+      const xivKrLauncherAvailable = this.hasXivKrLauncherInstallation(home);
+      // Legacy fallback for installations that still run the Korean client in
+      // CrossOver. A matched running session always takes precedence in
+      // resolveWinePaths().
       const crossOverAvailable = this.hasCrossOverKrInstallation(home);
       const region = this.store.get<string>('region', 'Global');
+      if (region === 'KR' && xivKrLauncherAvailable) return 'xiv-kr-launcher';
       if (region === 'KR' && crossOverAvailable) return 'crossover-kr';
       if (existsSync(this.xivOnMacPrefix(home))) return 'xivonmac';
+      if (xivKrLauncherAvailable) return 'xiv-kr-launcher';
       return crossOverAvailable ? 'crossover-kr' : null;
     }
     const steamPrefix = join(home, '.local', 'share', 'Steam', 'steamapps', 'compatdata', '39210', 'pfx');
@@ -60,17 +66,104 @@ export class WineResolver {
    * User overrides from the Electron store take priority over autodetection
    * for each path independently.
    */
-  resolveWinePaths(): { prefix: string | null; bin: string | null } {
+  resolveWinePaths(): WinePaths {
     const customPrefix = this.store.get<string | null>('winePrefix', null);
     const customBin = this.store.get<string | null>('wineBin', null);
 
     const home = app.getPath('home');
+    const runningSession = this.detectRunningWinePaths();
     const source = this.detectAutoSource();
 
     return {
-      prefix: (customPrefix && existsSync(customPrefix)) ? customPrefix : this.detectPrefix(source, home),
-      bin: (customBin && existsSync(customBin)) ? customBin : this.detectBin(source, home)
+      prefix: (customPrefix && existsSync(customPrefix))
+        ? customPrefix
+        : runningSession?.prefix ?? this.detectPrefix(source, home),
+      bin: (customBin && existsSync(customBin))
+        ? customBin
+        : runningSession?.bin ?? this.detectBin(source, home)
     };
+  }
+
+  /**
+   * Resolves the Wine pair from the currently running game instead of guessing
+   * from an installed launcher. On macOS each wineserver exposes WINEPREFIX in
+   * its process environment. Matching that prefix against the command path of
+   * ffxiv_dx11.exe identifies the exact session, even when multiple Wine
+   * distributions are running at once.
+   */
+  private detectRunningWinePaths(): WinePaths | null {
+    if (process.platform !== 'darwin') return null;
+
+    try {
+      const gamePids = this.pgrep(['-f', 'ffxiv_dx11.exe']);
+      const wineserverPids = this.pgrep(['-x', 'wineserver']);
+      if (!gamePids.length || !wineserverPids.length) return null;
+
+      const gameCommands = gamePids
+        .map(pid => this.readProcessCommand(pid, false))
+        .filter((command): command is string => !!command);
+
+      for (const pid of wineserverPids) {
+        const commandWithEnv = this.readProcessCommand(pid, true);
+        const wineserverCommand = this.readProcessCommand(pid, false);
+        if (!commandWithEnv || !wineserverCommand) continue;
+
+        const prefix = this.readProcessEnv(commandWithEnv, 'WINEPREFIX');
+        if (!prefix) continue;
+
+        const driveC = `${prefix.replace(/\/$/, '')}/drive_c/`;
+        if (!gameCommands.some(command => command.includes(driveC))) continue;
+
+        const marker = '/bin/wineserver';
+        const markerIndex = wineserverCommand.lastIndexOf(marker);
+        if (markerIndex === -1) continue;
+
+        const bin = join(wineserverCommand.slice(0, markerIndex), 'bin', 'wine');
+        if (!existsSync(prefix) || !existsSync(bin)) continue;
+
+        log.info(`[bridge] Matched running FFXIV Wine session: prefix=${prefix}, wine=${bin}`);
+        return { prefix, bin };
+      }
+    } catch (e) {
+      log.debug('[bridge] Could not inspect running Wine sessions:', e);
+    }
+
+    return null;
+  }
+
+  private pgrep(args: string[]): string[] {
+    try {
+      return execFileSync('/usr/bin/pgrep', args, {
+        encoding: 'utf8',
+        timeout: 1000,
+        maxBuffer: 1024 * 1024
+      }).trim().split(/\s+/).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  private readProcessCommand(pid: string, includeEnvironment: boolean): string | null {
+    try {
+      const args = includeEnvironment
+        ? ['eww', '-p', pid, '-o', 'command=']
+        : ['-p', pid, '-o', 'command='];
+      return execFileSync('/bin/ps', args, {
+        encoding: 'utf8',
+        timeout: 1000,
+        maxBuffer: 4 * 1024 * 1024
+      }).trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private readProcessEnv(commandWithEnv: string, key: string): string | null {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = commandWithEnv.match(
+      new RegExp(`(?:^|\\s)${escapedKey}=(.*?)(?=\\s[A-Za-z_][A-Za-z0-9_]*=|$)`)
+    );
+    return match?.[1]?.trim() || null;
   }
 
   // ---------------------------------------------------------------------------
@@ -88,6 +181,10 @@ export class WineResolver {
     }
     if (source === 'xivonmac') {
       const p = this.xivOnMacPrefix(home);
+      if (existsSync(p)) return p;
+    }
+    if (source === 'xiv-kr-launcher') {
+      const p = this.xivKrLauncherPrefix(home);
       if (existsSync(p)) return p;
     }
     if (source === 'crossover-kr') {
@@ -112,6 +209,13 @@ export class WineResolver {
         return bin;
       }
     }
+    if (source === 'xiv-kr-launcher') {
+      const bin = this.xivKrLauncherWineBin(home);
+      if (existsSync(bin)) {
+        log.info(`[bridge] Auto-detected Wine from XIV KR Launcher: ${bin}`);
+        return bin;
+      }
+    }
     if (source === 'crossover-kr') {
       const bin = this.crossOverKrWineBin();
       if (existsSync(bin)) {
@@ -128,6 +232,18 @@ export class WineResolver {
    */
   private xivOnMacPrefix(home: string): string {
     return join(home, 'Library', 'Application Support', 'XIV on Mac', 'wineprefix');
+  }
+
+  private xivKrLauncherPrefix(home: string): string {
+    return join(home, 'Library', 'Application Support', 'XIV KR Launcher', 'wineprefix');
+  }
+
+  private xivKrLauncherWineBin(home: string): string {
+    return join(home, 'Library', 'Application Support', 'XIV KR Launcher', 'runtime', 'current', 'wine', 'bin', 'wine');
+  }
+
+  private hasXivKrLauncherInstallation(home: string): boolean {
+    return existsSync(this.xivKrLauncherPrefix(home)) && existsSync(this.xivKrLauncherWineBin(home));
   }
 
   /**
